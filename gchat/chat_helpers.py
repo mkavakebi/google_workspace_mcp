@@ -420,6 +420,84 @@ def _extract_rich_links(msg: dict) -> List[str]:
     return urls
 
 
+def _render_cards_v2_text(msg: dict) -> str:
+    """Render supported cardsV2 content as readable plain text."""
+    lines: List[str] = []
+
+    for card_wrapper in msg.get("cardsV2") or []:
+        if not isinstance(card_wrapper, dict):
+            continue
+        card = card_wrapper.get("card")
+        if not isinstance(card, dict):
+            continue
+
+        header = card.get("header")
+        if isinstance(header, dict):
+            title = header.get("title")
+            subtitle = header.get("subtitle")
+            if title:
+                lines.append(str(title))
+            if subtitle:
+                lines.append(str(subtitle))
+
+        for section in card.get("sections") or []:
+            if not isinstance(section, dict):
+                continue
+            section_header = section.get("header")
+            if section_header:
+                lines.append(str(section_header))
+
+            for widget in section.get("widgets") or []:
+                if not isinstance(widget, dict):
+                    continue
+
+                text_paragraph = widget.get("textParagraph")
+                if isinstance(text_paragraph, dict):
+                    text = text_paragraph.get("text")
+                    if text:
+                        lines.append(str(text))
+                    continue
+
+                decorated_text = widget.get("decoratedText")
+                if isinstance(decorated_text, dict):
+                    for key in ("topLabel", "text", "bottomLabel"):
+                        value = decorated_text.get(key)
+                        if value:
+                            lines.append(str(value))
+                    continue
+
+                button_list = widget.get("buttonList")
+                if isinstance(button_list, dict):
+                    for button in button_list.get("buttons") or []:
+                        if not isinstance(button, dict):
+                            continue
+                        label = button.get("text")
+                        open_link = (
+                            button.get("onClick", {}).get("openLink", {})
+                            if isinstance(button.get("onClick"), dict)
+                            else {}
+                        )
+                        url = open_link.get("url")
+                        if label and url:
+                            lines.append(f"{label}: {url}")
+                        elif label:
+                            lines.append(str(label))
+
+    return "\n".join(part.strip() for part in lines if str(part).strip())
+
+
+def _render_message_text(msg: dict) -> str:
+    """Return ordinary text and cardsV2 content without losing one for the other."""
+    ordinary_text = msg.get("text")
+    card_text = _render_cards_v2_text(msg)
+    parts = []
+    if ordinary_text:
+        parts.append(str(ordinary_text))
+    if card_text:
+        parts.append(card_text)
+    return "\n".join(parts) if parts else "No text content"
+
+
 def _format_search_message_ids(message: dict) -> str:
     identifiers = (
         ("space_id", message.get("_space", {}).get("name")),

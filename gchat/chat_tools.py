@@ -42,6 +42,7 @@ from gchat.chat_helpers import (
     _normalize_message_resource_name,
     _normalize_space_resource_name,
     _pin_message,
+    _render_message_text,
     _resolve_sender,
     _setup_space,
     _validate_space_target,
@@ -272,7 +273,7 @@ async def get_messages(
             people_service, sender_obj, user_google_email
         )
         create_time = msg.get("createTime", "Unknown Time")
-        text_content = msg.get("text", "No text content")
+        text_content = _render_message_text(msg)
         msg_name = msg.get("name", "")
 
         output.append(f"[{create_time}] {sender}:")
@@ -641,7 +642,9 @@ async def search_messages(
     # Client-side text filtering (text: operator is not supported by the API)
     if query:
         query_lower = query.lower()
-        messages = [m for m in messages if query_lower in (m.get("text") or "").lower()]
+        messages = [
+            m for m in messages if query_lower in _render_message_text(m).lower()
+        ]
 
     if not messages:
         return f"No messages found matching '{search_desc}' in {context}.{skipped_note}"
@@ -675,12 +678,8 @@ async def search_messages(
             people_service, sender_obj, user_google_email
         )
         create_time = msg.get("createTime", "Unknown Time")
-        text_content = msg.get("text", "No text content")
+        text_content = _render_message_text(msg)
         space_name = space_names.get(msg.get("_space", {}).get("name"), "Unknown Space")
-
-        # Truncate long messages
-        if len(text_content) > 100:
-            text_content = text_content[:100] + "..."
 
         rich_links = _extract_rich_links(msg)
         links_suffix = "".join(f" [linked: {url}]" for url in rich_links)
