@@ -19,7 +19,11 @@ import os
 import auth.service_decorator as service_decorator
 from core.server import server
 from core.utils import UserInputError
-from gchat.chat_helpers import _normalize_space_resource_name
+from gchat.chat_helpers import (
+    _normalize_space_resource_name,
+    _render_cards_v2_text,
+    _render_message_text,
+)
 from gchat.chat_tools import get_messages, search_messages, send_message
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
@@ -61,6 +65,77 @@ def _unwrap(tool):
     while hasattr(fn, "__wrapped__"):
         fn = fn.__wrapped__
     return fn
+
+
+# ---------------------------------------------------------------------------
+# get_messages/search_messages: cardsV2 content
+# ---------------------------------------------------------------------------
+
+
+def test_render_cards_v2_content_in_order() -> None:
+    message = {
+        "cardsV2": [
+            {
+                "card": {
+                    "header": {"title": "Production alert", "subtitle": "Critical"},
+                    "sections": [
+                        {
+                            "header": "Details",
+                            "widgets": [
+                                {"textParagraph": {"text": "Database latency is high"}},
+                                {
+                                    "decoratedText": {
+                                        "topLabel": "Service",
+                                        "text": "payments",
+                                        "bottomLabel": "Recovered",
+                                    }
+                                },
+                                {
+                                    "buttonList": {
+                                        "buttons": [
+                                            {
+                                                "text": "Open dashboard",
+                                                "onClick": {
+                                                    "openLink": {
+                                                        "url": "https://example.com/alerts/1"
+                                                    }
+                                                },
+                                            }
+                                        ]
+                                    }
+                                },
+                            ],
+                        }
+                    ],
+                }
+            }
+        ]
+    }
+
+    rendered = _render_cards_v2_text(message)
+
+    assert rendered == (
+        "Production alert\n"
+        "Critical\n"
+        "Details\n"
+        "Database latency is high\n"
+        "Service\n"
+        "payments\n"
+        "Recovered\n"
+        "Open dashboard: https://example.com/alerts/1"
+    )
+
+
+def test_render_message_text_preserves_text_and_cards() -> None:
+    message = {
+        "text": "Automated notification",
+        "cardsV2": [{"card": {"header": {"title": "Disk usage alert"}}}],
+    }
+
+    assert _render_message_text(message) == (
+        "Automated notification\nDisk usage alert"
+    )
+    assert _render_message_text({"cardsV2": []}) == "No text content"
 
 
 # ---------------------------------------------------------------------------
@@ -500,6 +575,127 @@ async def test_get_messages_resolves_senders_sequentially(monkeypatch):
     assert "Resolved users/1" in result
     assert "Resolved users/2" in result
     assert state["max"] == 1
+
+
+# ---------------------------------------------------------------------------
+# cardsV2 listing and search
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@patch("gchat.chat_tools._resolve_sender", new_callable=AsyncMock)
+async def test_get_messages_renders_card_only_message(mock_resolve):
+    mock_resolve.return_value = "Test User"
+    msg = {
+        "name": "spaces/S/messages/M",
+        "createTime": "2025-01-01T00:00:00Z",
+        "sender": {"name": "users/123", "displayName": "Test User"},
+        "cardsV2": [
+            {
+                "card": {
+                    "header": {"title": "Storage alert", "subtitle": "warning"},
+                    "sections": [
+                        {
+                            "header": "Details",
+                            "widgets": [
+                                {"textParagraph": {"text": "Disk usage reached 92%"}},
+                                {
+                                    "buttonList": {
+                                        "buttons": [
+                                            {
+                                                "text": "View alert",
+                                                "onClick": {
+                                                    "openLink": {
+                                                        "url": "https://example.com/alert"
+                                                    }
+                                                },
+                                            }
+                                        ]
+                                    }
+                                },
+                            ],
+                        }
+                    ],
+                }
+            }
+        ],
+    }
+
+    chat_service = Mock()
+    chat_service.spaces().get().execute.return_value = {"displayName": "Test Space"}
+    chat_service.spaces().messages().list().execute.return_value = {"messages": [msg]}
+
+    result = await _unwrap(get_messages)(
+        chat_service=chat_service,
+        people_service=Mock(),
+        user_google_email="test@example.com",
+        space_id="spaces/S",
+    )
+
+    assert "Storage alert" in result
+    assert "Disk usage reached 92%" in result
+    assert "View alert: https://example.com/alert" in result
+    assert "No text content" not in result
+
+
+@pytest.mark.asyncio
+@patch("gchat.chat_tools._resolve_sender", new_callable=AsyncMock)
+async def test_search_messages_matches_and_preserves_card_content(mock_resolve):
+    mock_resolve.return_value = "Test User"
+    msg = {
+        "name": "spaces/S/messages/M",
+        "createTime": "2025-01-01T00:00:00Z",
+        "sender": {"name": "users/123", "displayName": "Test User"},
+        "cardsV2": [
+            {
+                "card": {
+                    "header": {"title": "Recovery complete"},
+                    "sections": [
+                        {
+                            "widgets": [
+                                {
+                                    "textParagraph": {
+                                        "text": "The database replica has recovered"
+                                    }
+                                },
+                                {
+                                    "buttonList": {
+                                        "buttons": [
+                                            {
+                                                "text": "View runbook",
+                                                "onClick": {
+                                                    "openLink": {
+                                                        "url": "https://example.com/runbook"
+                                                    }
+                                                },
+                                            }
+                                        ]
+                                    }
+                                },
+                            ]
+                        }
+                    ],
+                }
+            }
+        ],
+    }
+
+    chat_service = Mock()
+    chat_service.spaces().list().execute.return_value = {
+        "spaces": [{"name": "spaces/S", "displayName": "General"}]
+    }
+    chat_service.spaces().messages().list().execute.return_value = {"messages": [msg]}
+
+    result = await _unwrap(search_messages)(
+        chat_service=chat_service,
+        people_service=Mock(),
+        user_google_email="test@example.com",
+        query="database replica",
+    )
+
+    assert "Recovery complete" in result
+    assert "The database replica has recovered" in result
+    assert "View runbook: https://example.com/runbook" in result
 
 
 # ---------------------------------------------------------------------------
